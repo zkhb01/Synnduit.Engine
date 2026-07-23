@@ -56,11 +56,17 @@ namespace Synnduit
                 }
             }
             catch (OrphanMappingsProcessingAbortedException)
-            { }
+            {
+                throw;
+            }
             catch (GarbageCollectionAbortedException)
-            { }
+            {
+                throw;
+            }
             catch (RunExceptionThresholdReachedException)
-            { }
+            { 
+                throw;
+            }
             catch (Exception exception)
             {
                 throw new SynnduitException(
