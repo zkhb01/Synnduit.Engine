@@ -7,6 +7,8 @@ using System.ComponentModel.Composition;
 using System.ComponentModel.Composition.Hosting;
 using System.ComponentModel.Composition.Registration;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 
 namespace Synnduit
 {
@@ -84,11 +86,14 @@ namespace Synnduit
                 {
                     catalog.Catalogs.Add(new AssemblyCatalog(assembly, registrationBuilder));
                 }
-                catalog.Catalogs.Add(new DirectoryCatalog(
+                foreach (string assemblyFile in GetPluginAssemblyFiles(
                     configurationProvider.ApplicationConfiguration.BinaryFilesDirectoryPath ??
                     throw new InvalidOperationException(
-                        Resources.BinaryFilesDirectoryPathMustBeSpecified),
-                    registrationBuilder));
+                        Resources.BinaryFilesDirectoryPathMustBeSpecified)))
+                {
+                    catalog.Catalogs.Add(
+                        new AssemblyCatalog(assemblyFile, registrationBuilder));
+                }
                 compositionContainer = new CompositionContainer(catalog);
                 compositionContainer.ComposeParts();
                 compositionContainer
@@ -101,6 +106,68 @@ namespace Synnduit
                 throw new InvalidOperationException(
                     Resources.DependencyInjectionContainerCompositionFailed,
                     exception);
+            }
+        }
+
+        /// <summary>
+        /// Gets the assemblies in the binary files directory that can contain Synnduit parts
+        /// (entity type definitions, feeds, sinks, etc.): those that reference Synnduit.Core.
+        /// </summary>
+        /// <param name="binaryFilesDirectoryPath">
+        /// The binary files directory path; relative paths are resolved against the current
+        /// directory, as they were by the <see cref="DirectoryCatalog" /> used previously.
+        /// </param>
+        /// <returns>The full paths of the plug-in assembly files.</returns>
+        /// <remarks>
+        /// Scanning every assembly in the directory (which is what a
+        /// <see cref="DirectoryCatalog" /> does) is wasteful, as the directory typically also
+        /// holds the plug-ins' third-party dependencies, and it can fail outright: e.g.,
+        /// enumerating the types of Microsoft.Data.SqlClient 5.1 throws a
+        /// <see cref="ReflectionTypeLoadException" />, so a plug-in that merely ships that
+        /// assembly next to itself would prevent the container from being composed. Since
+        /// exports are declared via Synnduit.Core attributes and interfaces, an assembly
+        /// that does not reference Synnduit.Core cannot contain any. The dependencies are
+        /// still resolved on demand from the same directory by the runtime.
+        /// </remarks>
+        private static IEnumerable<string> GetPluginAssemblyFiles(
+            string binaryFilesDirectoryPath)
+        {
+            string coreAssemblyName = typeof(IContext).Assembly.GetName().Name;
+            return
+                Directory
+                .EnumerateFiles(Path.GetFullPath(binaryFilesDirectoryPath), "*.dll")
+                .Where(assemblyFile => ReferencesAssembly(assemblyFile, coreAssemblyName))
+                .ToArray();
+        }
+
+        private static bool ReferencesAssembly(string assemblyFile, string assemblyName)
+        {
+            try
+            {
+                using FileStream stream = File.OpenRead(assemblyFile);
+                using var peReader = new PEReader(stream);
+                if (!peReader.HasMetadata)
+                {
+                    return false;
+                }
+                MetadataReader metadataReader = peReader.GetMetadataReader();
+                return
+                    metadataReader
+                    .AssemblyReferences
+                    .Select(handle => metadataReader.GetAssemblyReference(handle).Name)
+                    .Any(nameHandle => string.Equals(
+                        metadataReader.GetString(nameHandle),
+                        assemblyName,
+                        StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception exception)
+                when (exception is BadImageFormatException
+                    || exception is IOException
+                    || exception is UnauthorizedAccessException)
+            {
+                // Not a managed assembly (or not readable); a DirectoryCatalog would have
+                // skipped it as well.
+                return false;
             }
         }
 
